@@ -18,6 +18,7 @@ export type ActionKind =
   | "link_existing"
   | "ask_human"
   | "ask_email"
+  | "share_report"
   | "wait";
 
 /**

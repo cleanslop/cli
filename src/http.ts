@@ -129,7 +129,8 @@ function actionFromBody(
 /** Without Link packs (`credits.ts` handles those), offer checkout or a promo code. */
 /**
  * A scan priced over 4 credits: ask the human, and on a yes rerun with
- * `--confirm-credits` set to that price. Nothing is charged until then.
+ * `--confirm-credits` set to that price, plus `--dont-ask-again` when they
+ * chose not to be asked again. Nothing is charged until then.
  */
 function creditsConfirmAction(body: AgentErrorBody, json: unknown): ActionRequired {
   const action = actionFromBody(body, "ask_human");
@@ -147,6 +148,12 @@ function creditsConfirmAction(body: AgentErrorBody, json: unknown): ActionRequir
           label: `Scan for ${credits} credits`,
           description: "If the scan reads less, the difference comes back",
           next: `${RERUN_SAME_COMMAND}, with --confirm-credits ${credits} added`,
+        },
+        {
+          value: "scan_dont_ask",
+          label: `Scan for ${credits} credits, don't ask again`,
+          description: "Later scans of any size start without asking; turn asking back on in Account",
+          next: `${RERUN_SAME_COMMAND}, with --confirm-credits ${credits} --dont-ask-again added`,
         },
         { value: "stop", label: "Not now", description: "Stop here; nothing is charged" },
       ],
@@ -381,6 +388,11 @@ export function throwHttpError(result: HttpResult): never {
     case "unsupported_grant_type":
     case "prompt_must_quote_recipient":
       throw new CliError(message, EXIT_USAGE);
+    case "history_expired":
+      throw new CliError(message, EXIT_POLICY, {
+        ...actionFromBody(body, "ask_human"),
+        humanPrompt: `${message} Tell the human; retrying will not help.`,
+      });
     case "no_verified_email":
     case "done_alerts_disabled":
     case "already_sent":

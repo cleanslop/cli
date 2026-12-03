@@ -4,6 +4,16 @@
 release workflow drafts the GitHub release from the section for the version it
 stages; a version with no section gets a draft with only the npm link. -->
 
+## 0.2.2
+
+- When a scan would cost more than 4 credits, the `scan_credits` question has a third option: "Scan for N credits, don't ask again". It reruns with `--confirm-credits <credits> --dont-ask-again`, which starts the scan and turns off asking before scans over 4 credits on the account, like "Don't ask again" on cleanslop.com. Turn asking back on in Account. `--dont-ask-again` without `--confirm-credits` is a usage error.
+- Claude Code skill and plugin 0.2.2: ask CleanSlop's questions with exactly their options, never your own, scheduled and recurring scans included; pass `--dont-ask-again` only when the human chose it.
+- `cleanslop share [id]` makes a public link to a finished report, the same one Copy for LLM makes on cleanslop.com, for handing the report to someone else or another LLM. Anyone with the link can read the report for 24 hours, and it cannot be revoked. Without `--confirm` it only asks (exit 10, `CLEANSLOP_ACTION_REQUIRED: share_report`); with it, it prints a review prompt followed by the link (`--json`: `url`, `expiresAt`, `prompt`). While review is still running it exits 75 and prints the command to rerun, flags kept; when review stopped short it exits 12, and an expired scan exits 12 (also for `email`). `--confirm` and `--from-report` work only with `share`.
+- A finished report's `fix_findings` question has a "Share a public link (24h)" option, and a finished report with nothing to fix ends with the `share_report` question instead of no question (it also mentions a skipped CVE review). When review stopped short and only suspected findings remain, there is no question, and the report's Next steps say to verify them and ask before editing. "Show me first" now hands the agent a follow-up question (Apply them / Share / Stop) to ask after its plan, and "Not now" says the human can ask for a link later. Fix answers rescan with the same command you scanned with.
+- Report questions read only the server's header line and summary, so a code snippet in a preview can't produce a question or a command.
+- Claude Code skill: make a share link only when the human chooses it or asks, and never post it anywhere yourself.
+- Questions: an agent whose question tool can't show option descriptions shows each option as 'Label — description' instead of dropping them.
+
 ## 0.2.1
 
 - `cleanslop scan --security` starts a Security scan on any plan: a separate scan with its own checks and report. It is always full, costs half a full scan of the repo, and asks before charging over 4 credits like any scan. It prints `Security scan: a full scan with its own report.` Works for GitHub repos and uploads.

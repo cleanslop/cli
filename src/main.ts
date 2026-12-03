@@ -6,6 +6,7 @@ import { runLinkIdentity } from "./commands/link-identity.js";
 import { runLogin } from "./commands/login.js";
 import { runLogout } from "./commands/logout.js";
 import { runEmail } from "./commands/email.js";
+import { runShare } from "./commands/share.js";
 import { runPlan } from "./commands/plan.js";
 import { runFeedback } from "./commands/feedback.js";
 import { runRedeem } from "./commands/redeem.js";
@@ -65,6 +66,8 @@ export async function dispatch(
       return runPlan(deps, args);
     case "feedback":
       return runFeedback(deps, args);
+    case "share":
+      return runShare(deps, args);
     default: {
       const _exhaustive: never = args.command;
       return _exhaustive;

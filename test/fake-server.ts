@@ -52,6 +52,9 @@ export type FakeState = {
   emailGet: Record<string, unknown> | null;
   emailPost: Record<string, unknown> | null;
   emailPosts: unknown[];
+  /** POST /scans/{id}/share requests, and a reply to send instead of the link. */
+  sharePosts: { authorization: string | null; body: unknown }[];
+  shareError: { status: number; body: Record<string, unknown> } | null;
   beforeScanGet?: (state: FakeState) => void;
   origin: string;
   uploads: boolean;
@@ -197,6 +200,8 @@ export async function startFakeServer(
     emailGet: null,
     emailPost: null,
     emailPosts: [],
+    sharePosts: [],
+    shareError: null,
     origin: "http://127.0.0.1",
     uploads: false,
     webBilling: null,
@@ -589,6 +594,22 @@ export async function startFakeServer(
           emailDoneAlert: true,
           recipientMasked: "o***@e***.com",
           sends: "on_done",
+        });
+        return;
+      }
+      const shareMatch = /^\/api\/agent\/v1\/scans\/([^/]+)\/share$/.exec(url.pathname);
+      if (shareMatch && req.method === "POST") {
+        state.sharePosts.push({ authorization: auth, body });
+        if (state.shareError) {
+          json(res, state.shareError.status, state.shareError.body);
+          return;
+        }
+        const link = `${state.origin}/e/tok_${shareMatch[1]}`;
+        json(res, 200, {
+          scanId: shareMatch[1],
+          url: link,
+          expiresAt: "2026-12-03T00:00:00.000Z",
+          prompt: `Fetch the Markdown report at the link below.\n\n${link}`,
         });
         return;
       }

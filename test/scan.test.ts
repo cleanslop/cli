@@ -228,7 +228,7 @@ test("409 already_scanned asks whether to run a full scan", async () => {
   );
 });
 
-test("409 credits_confirmation_required asks, and --confirm-credits sends the approval", async () => {
+test("409 credits_confirmation_required asks, and --confirm-credits / --dont-ask-again send the choice", async () => {
   const priced = {
     error: "credits_confirmation_required",
     message: "This scan costs 8 credits. Ask the human, then start it again with confirmCredits: 8.",
@@ -253,6 +253,10 @@ test("409 credits_confirmation_required asks, and --confirm-credits sends the ap
     question?.options.map((o) => [o.label, o.next ?? null]),
     [
       ["Scan for 8 credits", "run the same cleanslop command again, with --confirm-credits 8 added"],
+      [
+        "Scan for 8 credits, don't ask again",
+        "run the same cleanslop command again, with --confirm-credits 8 --dont-ask-again added",
+      ],
       ["Not now", null],
     ]
   );
@@ -272,8 +276,22 @@ test("409 credits_confirmation_required asks, and --confirm-credits sends the ap
     const approved = makeDeps({ origin: fake.origin, home, git: gitStub() });
     assert.equal(await runCli(["scan", "--confirm-credits", "8"], approved.deps), 0);
     assert.equal((fake.state.created.at(-1) as { confirmCredits?: number }).confirmCredits, 8);
+    assert.equal((fake.state.created.at(-1) as { dontAskAgain?: boolean }).dontAskAgain, undefined);
     assert.match(approved.cap.err(), line);
   }
+  // "Don't ask again" rides along with the approved price.
+  const dontAsk = makeDeps({ origin: fake.origin, home, git: gitStub() });
+  assert.equal(
+    await runCli(["scan", "--confirm-credits", "8", "--dont-ask-again"], dontAsk.deps),
+    0
+  );
+  assert.deepEqual(
+    [fake.state.created.at(-1)].map((b) => {
+      const body = b as { confirmCredits?: number; dontAskAgain?: boolean };
+      return [body.confirmCredits, body.dontAskAgain];
+    }),
+    [[8, true]]
+  );
   // Nothing held (a joined or same-commit scan): no line.
   fake.state.scanReserved = 0;
   const joined = makeDeps({ origin: fake.origin, home, git: gitStub() });
@@ -284,6 +302,10 @@ test("409 credits_confirmation_required asks, and --confirm-credits sends the ap
   const bad = makeDeps({ origin: fake.origin, home, git: gitStub() });
   assert.equal(await runCli(["scan", "--confirm-credits", "eight"], bad.deps), 2);
   assert.match(bad.cap.err(), /--confirm-credits must be a whole number of credits/);
+  // On its own it would approve nothing.
+  const alone = makeDeps({ origin: fake.origin, home, git: gitStub() });
+  assert.equal(await runCli(["scan", "--dont-ask-again"], alone.deps), 2);
+  assert.match(alone.cap.err(), /--dont-ask-again goes with --confirm-credits/);
 });
 
 test("--full asks for a full scan; the start says what it builds on or why it is full", async () => {

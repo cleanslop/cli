@@ -17,6 +17,7 @@ const COMMANDS: readonly CommandName[] = [
   "billing",
   "plan",
   "feedback",
+  "share",
 ];
 
 export const FEEDBACK_KINDS = ["bug", "confusing", "false_positive", "idea", "other"] as const;
@@ -70,6 +71,7 @@ function emptyArgs(defaultWaitMs: number): ParsedArgs {
     acceptTerms: false,
     yesShareEmail: false,
     confirmCredits: null,
+    dontAskAgain: false,
     pack: null,
     amount: null,
     networkId: null,
@@ -79,6 +81,8 @@ function emptyArgs(defaultWaitMs: number): ParsedArgs {
     findingId: null,
     newTicket: false,
     replies: false,
+    confirm: false,
+    fromReport: false,
   };
 }
 
@@ -167,6 +171,9 @@ export function parseArgs(
         out.confirmCredits = Number(next);
         break;
       }
+      case "--dont-ask-again":
+        out.dontAskAgain = true;
+        break;
       case "--pack": {
         const next = rest.shift();
         if (next !== "p5" && next !== "p15" && next !== "p40") {
@@ -215,6 +222,12 @@ export function parseArgs(
       case "--replies":
         out.replies = true;
         break;
+      case "--confirm":
+        out.confirm = true;
+        break;
+      case "--from-report":
+        out.fromReport = true;
+        break;
       case "--spend-request-id": {
         const next = rest.shift();
         if (!next) throw usageError("--spend-request-id requires an id");
@@ -262,6 +275,12 @@ export function parseArgs(
     }
   }
 
+  if ((out.confirm || out.fromReport) && out.command !== "share") {
+    throw usageError("--confirm and --from-report go with share");
+  }
+  if (out.dontAskAgain && out.confirmCredits == null) {
+    throw usageError("--dont-ask-again goes with --confirm-credits <credits>");
+  }
   return out;
 }
 
@@ -269,7 +288,7 @@ export const HELP_TEXT = `cleanslop — CleanSlop agent CLI
 
 Usage:
   cleanslop [scan] [--wait [duration]] [--json] [--full] [--security] [--force] [--preview] [--upload]
-                 [--confirm-credits <credits>]
+                 [--confirm-credits <credits> [--dont-ask-again]]
   cleanslop login [--link] [--agree] [--no-wait | --resume]
   cleanslop link-identity [--no-wait | --resume]
   cleanslop credits buy --link [--pack p5] [--no-promo] [--no-wait | --resume]
@@ -281,6 +300,7 @@ Usage:
   cleanslop status [id] [--wait [duration]]
   cleanslop report [id] [--format md|json] [--preview]
   cleanslop email <id> --consent "<exact question>" [--reply "<human reply>"]
+  cleanslop share [id] [--confirm] [--json]
   cleanslop setup [--dry-run] [--uninstall] [--project] [--yes]
   cleanslop feedback "<message>" [--kind bug|confusing|false_positive|idea|other]
                      [--scan <id>] [--finding <fp1_…>] [--new]
@@ -296,6 +316,11 @@ on the web and the masked email to enter there, then exits 10 to relay it.
 
 feedback: sends the human's words to the CleanSlop team (ask first; no code,
 file contents, secrets or paths). --replies shows answers from the team.
+
+share: prints a review prompt and a public link to the report (the web's
+Copy for LLM). Anyone with the link can read the report for 24 hours, and it
+cannot be revoked: without --confirm it only asks; add --confirm after the
+human says yes. Never post the link anywhere yourself.
 
 plan (Link accounts): starts a monthly plan paid each month from a recurring
 Link approval. Without a plan name it asks which one. When CleanSlop offers no
@@ -314,6 +339,7 @@ Flags:
   --preview        first-pass report before judgment is final
   --upload         scan: upload the local files instead of the pushed commit (after the human picks it)
   --confirm-credits scan: the price the human approved for a scan over 4 credits (only after they say yes)
+  --dont-ask-again scan, with --confirm-credits: also stop asking before scans over 4 credits on this account (only when the human chose it)
   --no-wait        login / link-identity / credits buy / plan: print what to approve and exit 10
   --resume         login / link-identity / credits buy / plan: continue a pending --no-wait approval
   --link           login: Stripe Link sign-up / sign-in (requires link-cli)
@@ -334,6 +360,8 @@ Flags:
   --finding        feedback: a finding id from that scan's report (false_positive)
   --new            feedback: start a new conversation instead of adding to the last
   --replies        feedback: show replies from the CleanSlop team
+  --confirm        share: the human said yes to a public link (without it, share only asks)
+  --from-report    share: chosen from a report's question (set by the question's command)
 
 Env:
   CLEANSLOP_ORIGIN   API origin (default https://cleanslop.com)

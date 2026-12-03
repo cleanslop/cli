@@ -26,7 +26,7 @@ export function writeAction(deps: CliDeps, action: ActionRequired): void {
 }
 
 export const QUESTION_TOOL_HINT =
-  "If you have a multiple-choice question tool (for example AskUserQuestion), you must ask this with it, offering exactly these options; do not ask the human to type a reply such as \"Done\". Only without such a tool, ask in plain text. Never answer for the human. Then do what the chosen option says: run its command, follow its next step, or stop.";
+  "If you have a multiple-choice question tool (for example AskUserQuestion), you must ask this with it, offering exactly these options; do not ask the human to type a reply such as \"Done\". Only without such a tool, ask in plain text. If your question tool has no option descriptions, show each option as 'Label — description'. Never answer for the human. Then do what the chosen option says: run its command, follow its next step, or stop.";
 
 /** Numbered options, the machine-readable line, and how to ask. */
 export function questionLines(question: ActionQuestion): string[] {

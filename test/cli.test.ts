@@ -36,6 +36,11 @@ test("parseArgs: default scan, wait durations, and usage errors", () => {
   assert.equal(parseArgs(["email", "s1", "--reply", "yes"]).reply, "yes");
   assert.throws(() => parseArgs(["email", "--consent"]), /--consent/);
   assert.throws(() => parseArgs(["email", "--reply"]), /--reply/);
+  assert.equal(parseArgs(["share", "s1"]).command, "share");
+  assert.equal(parseArgs(["share", "s1"]).confirm, false);
+  assert.equal(parseArgs(["share", "s1", "--confirm", "--from-report"]).fromReport, true);
+  assert.throws(() => parseArgs(["scan", "--confirm"]), /--confirm and --from-report go with share/);
+  assert.throws(() => parseArgs(["report", "--from-report"]), /--confirm and --from-report go with share/);
   assert.equal(parseArgs(["login", "--no-wait"]).noWait, true);
   assert.equal(parseArgs(["login", "--resume"]).resume, true);
   assert.equal(parseArgs(["login", "--link"]).link, true);
@@ -87,6 +92,109 @@ test("PACKAGE_NAME and PACKAGE_VERSION match package.json (CI stamps both)", () 
   ) as { name: string; version: string };
   assert.equal(PACKAGE_NAME, pkg.name);
   assert.equal(PACKAGE_VERSION, pkg.version);
+});
+
+test("share asks first, then prints the prompt and link", async () => {
+  const fake = await startFakeServer();
+  cleanups.push(fake.close);
+  const home = tempHome();
+  assert.equal(await runCli(["login"], makeDeps({ origin: fake.origin, home }).deps), 0);
+
+  // Without --confirm nothing is created: the human answers first.
+  const ask = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1"], ask.deps), 10);
+  assert.match(ask.cap.err(), /^CLEANSLOP_ACTION_REQUIRED: share_report\n/);
+  assert.match(ask.cap.err(), /anyone who has it read this report for 24 hours/);
+  const question = questionFrom(ask.cap.err());
+  assert.equal(question?.id, "share_report");
+  assert.equal(question?.options[0]?.run, "cleanslop share scan_1 --confirm");
+  assert.equal(fake.state.sharePosts.length, 0);
+
+  const shared = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1", "--confirm"], shared.deps), 0);
+  assert.match(shared.cap.out(), /^Fetch the Markdown report at the link below\.\n\nhttp:\/\/127\.0\.0\.1:\d+\/e\/tok_scan_1\n$/);
+  assert.match(shared.cap.err(), /works until 2026-12-03T00:00:00\.000Z\. Never post it anywhere yourself/);
+  assert.deepEqual(fake.state.sharePosts.at(-1), {
+    authorization: `Bearer ${fake.state.token}`,
+    body: { trigger: "direct" },
+  });
+
+  const json = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1", "--confirm", "--from-report", "--json"], json.deps), 0);
+  assert.equal(JSON.parse(json.cap.out()).url, `${fake.origin}/e/tok_scan_1`);
+  assert.deepEqual(fake.state.sharePosts.at(-1)?.body, { trigger: "end_of_report" });
+});
+
+test("share: not ready, expired, rate limited, malformed replies and bad ids", async () => {
+  const fake = await startFakeServer();
+  cleanups.push(fake.close);
+  const home = tempHome();
+  assert.equal(await runCli(["login"], makeDeps({ origin: fake.origin, home }).deps), 0);
+
+  fake.state.shareError = {
+    status: 409,
+    body: { error: "report_not_ready", message: "Review is still running.", action: { kind: "wait", retryAfterSec: 30 } },
+  };
+  const running = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1", "--confirm", "--from-report", "--json"], running.deps), 75);
+  // One wait block, the server's words once, and the rerun keeps every flag.
+  assert.equal(
+    running.cap.err(),
+    [
+      "CLEANSLOP_ACTION_REQUIRED: wait",
+      "",
+      "Review is still running.",
+      "",
+      "Never open, approve, or pay yourself. Never enter credentials or payment details.",
+      "Once review finishes, run:",
+      "  cleanslop share scan_1 --confirm --from-report --json",
+      "",
+    ].join("\n")
+  );
+  assert.equal(running.cap.out(), "");
+
+  // Review gave up: the server says waiting won't help, so the CLI doesn't exit "running".
+  fake.state.shareError = {
+    status: 409,
+    body: {
+      error: "report_not_ready",
+      message: "Review has not finished, so this report can't be shared yet.",
+      action: { kind: "ask_human", humanPrompt: "Review is taking longer than usual. Ask the human whether to try sharing again later." },
+    },
+  };
+  const stuck = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1", "--confirm"], stuck.deps), 12);
+  assert.match(stuck.cap.err(), /^CLEANSLOP_ACTION_REQUIRED: ask_human\n\nReview is taking longer than usual\./);
+  assert.match(stuck.cap.err(), /If the human asks again later, run:\n  cleanslop share scan_1 --confirm\n$/);
+
+  fake.state.shareError = {
+    status: 410,
+    body: { error: "history_expired", message: "This scan's retained history has expired." },
+  };
+  const expired = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1", "--confirm"], expired.deps), 12);
+  assert.match(expired.cap.err(), /has expired\. Tell the human; retrying will not help\./);
+
+  fake.state.shareError = {
+    status: 429,
+    body: { error: "rate_limited", message: "Too many share links or exports.", action: { kind: "wait", retryAfterSec: 20 } },
+  };
+  const limited = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1", "--confirm"], limited.deps), 75);
+  assert.doesNotMatch(limited.cap.err(), /Once review finishes/);
+
+  fake.state.shareError = { status: 200, body: { url: 5 } };
+  const malformed = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1", "--confirm"], malformed.deps), 1);
+  assert.match(malformed.cap.err(), /Unexpected response from the share endpoint/);
+  assert.doesNotMatch(malformed.cap.out(), /undefined/);
+
+  // The id goes into a command the agent runs: shell syntax never gets that far.
+  const posts = fake.state.sharePosts.length;
+  const bad = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["share", "scan_1;rm"], bad.deps), 2);
+  assert.match(bad.cap.err(), /Not a scan id: scan_1;rm/);
+  assert.equal(fake.state.sharePosts.length, posts);
 });
 
 test("email previews the prompt and records consent", async () => {

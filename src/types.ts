@@ -12,7 +12,8 @@ export type CommandName =
   | "redeem"
   | "billing"
   | "plan"
-  | "feedback";
+  | "feedback"
+  | "share";
 
 export type ReportFormat = "md" | "json";
 
@@ -48,6 +49,8 @@ export type ParsedArgs = {
   yesShareEmail: boolean;
   /** scan: the price the human approved after credits_confirmation_required. */
   confirmCredits: number | null;
+  /** scan, with confirmCredits: the human chose not to be asked again. */
+  dontAskAgain: boolean;
   pack: string | null;
   amount: number | null;
   networkId: string | null;
@@ -58,6 +61,10 @@ export type ParsedArgs = {
   findingId: string | null;
   newTicket: boolean;
   replies: boolean;
+  /** share: the human agreed to a public link. */
+  confirm: boolean;
+  /** share: chosen from the end-of-report question (analytics). */
+  fromReport: boolean;
 };
 
 export type AgentScan = {

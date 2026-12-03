@@ -104,6 +104,7 @@ export async function runScan(
     branch: git.branch,
     force: args.force || undefined,
     confirmCredits: args.confirmCredits ?? undefined,
+    dontAskAgain: args.dontAskAgain || undefined,
     mode: args.full ? "full" : undefined,
     // Review note (decided): the start response is not required to echo
     // `profile`. CleanSlop runs one process, and it turns Security scans off

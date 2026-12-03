@@ -136,6 +136,7 @@ async function uploadAndStart(
     uploadId: rec.uploadId,
     force: args.force || undefined,
     confirmCredits: args.confirmCredits ?? undefined,
+    dontAskAgain: args.dontAskAgain || undefined,
     mode: args.full ? "full" : undefined,
     profile: args.security ? "security" : undefined,
     surface: "cli",
