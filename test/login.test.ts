@@ -79,6 +79,22 @@ test("login --no-wait prints the link, stores the device code, and exits 10", as
 });
 
 test("login --resume finishes a pending --no-wait device login", async () => {
+  const fake = await startFakeServer();
+  cleanups.push(fake.close);
+  const home = tempHome();
+  const first = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--no-wait"], first.deps), 10);
+  const second = makeDeps({ origin: fake.origin, home });
+  const code = await runCli(["login", "--resume"], second.deps);
+  assert.equal(code, 0);
+  assert.match(second.cap.out(), /Connected as @octocat/);
+  assert.doesNotMatch(second.cap.err(), /CLEANSLOP_ACTION_REQUIRED: approve/);
+  assert.equal(second.deps.fs.exists(pendingLoginPath(second.deps)), false);
+  assert.equal(second.deps.fs.exists(credentialsPath(second.deps)), true);
+  assertNoToken(second.cap.out() + second.cap.err());
+});
+
+test("login --resume reprints the approval only while the human has not decided", async () => {
   const fake = await startFakeServer((state) => {
     state.pendingPolls = 1;
   });
@@ -89,10 +105,24 @@ test("login --resume finishes a pending --no-wait device login", async () => {
   const second = makeDeps({ origin: fake.origin, home });
   const code = await runCli(["login", "--resume"], second.deps);
   assert.equal(code, 0);
+  assert.match(second.cap.err(), /CLEANSLOP_ACTION_REQUIRED: approve/);
   assert.match(second.cap.out(), /Connected as @octocat/);
+});
+
+test("login --resume of a denied login stops without reprinting the approval", async () => {
+  const fake = await startFakeServer((state) => {
+    state.approved = false;
+  });
+  cleanups.push(fake.close);
+  const home = tempHome();
+  const first = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--no-wait"], first.deps), 10);
+  const second = makeDeps({ origin: fake.origin, home });
+  const code = await runCli(["login", "--resume"], second.deps);
+  assert.equal(code, 12);
+  assert.match(second.cap.err(), /denied this sign-in/);
+  assert.doesNotMatch(second.cap.err(), /CLEANSLOP_ACTION_REQUIRED: approve/);
   assert.equal(second.deps.fs.exists(pendingLoginPath(second.deps)), false);
-  assert.equal(second.deps.fs.exists(credentialsPath(second.deps)), true);
-  assertNoToken(second.cap.out() + second.cap.err());
 });
 
 test("login --resume without a pending device code exits 10", async () => {
@@ -100,6 +130,11 @@ test("login --resume without a pending device code exits 10", async () => {
   const code = await runCli(["login", "--resume"], deps);
   assert.equal(code, 10);
   assert.match(cap.err(), /pending device login/);
+  assert.match(cap.err(), /Run `cleanslop login --no-wait`/);
+  // A Google resume with nothing pending starts Google over, not GitHub.
+  const google = makeDeps({ origin: "https://app.example", home: tempHome() });
+  assert.equal(await runCli(["login", "--google", "--resume"], google.deps), 10);
+  assert.match(google.cap.err(), /Run `cleanslop login --google --no-wait`/);
 });
 
 test("login rejects combining --no-wait and --resume", async () => {
@@ -166,20 +201,26 @@ test("login stores the new token before revoking the prior one", async () => {
 
 test("login --resume expires a stale pending device code", async () => {
   const home = tempHome();
-  const { deps, cap } = makeDeps({ origin: "https://app.example", home });
+  const { deps, cap, clock } = makeDeps({ origin: "https://app.example", home });
   const { writePendingLogin } = await import("../src/credentials.js");
+  const { DEVICE_POLL_GRACE_MS } = await import("../src/commands/login.js");
   await writePendingLogin(deps, {
     version: 1,
     origin: "https://app.example",
     deviceCode: "stale",
     userCode: "WDJB-MJHT",
     verificationUriComplete: "https://app.example/connect/WDJB-MJHT",
-    expiresAt: 1,
+    expiresAt: clock.now() - DEVICE_POLL_GRACE_MS - 1,
     interval: 5,
+    provider: "google",
   });
-  const code = await runCli(["login", "--resume"], deps);
+  const code = await runCli(["login", "--google", "--resume"], deps);
   assert.equal(code, 10);
+  assert.match(cap.err(), /CLEANSLOP_ACTION_REQUIRED: reauth/);
   assert.match(cap.err(), /expired/);
+  assert.match(cap.err(), /cleanslop login --google/);
+  assert.doesNotMatch(cap.err(), /connect\/WDJB-MJHT/);
+  assert.doesNotMatch(cap.err(), /Code: WDJB-MJHT/);
   assert.equal(deps.fs.exists(pendingLoginPath(deps)), false);
 });
 
@@ -236,14 +277,41 @@ test("login retries a token poll network error and 5xx", async () => {
   assert.match(cap.out(), /Connected as @octocat/);
 });
 
-test("login access_denied exits 10", async () => {
+/** Stderr after the approval prompt a blocking login prints before it polls. */
+function afterApprovalPrompt(err: string): string {
+  const marker = "Do not open or approve it yourself.\n";
+  const at = err.indexOf(marker);
+  assert.ok(at >= 0, err);
+  return err.slice(at + marker.length);
+}
+
+test("a denied login stops: exit 12, no link, code or command to try again", async () => {
   const fake = await startFakeServer((state) => {
     state.approved = false;
   });
   cleanups.push(fake.close);
-  const { deps } = makeDeps({ origin: fake.origin, home: tempHome() });
-  const code = await runCli(["login"], deps);
-  assert.equal(code, 10);
+  const { deps, cap } = makeDeps({ origin: fake.origin, home: tempHome() });
+  assert.equal(await runCli(["login"], deps), 12);
+  // Only the approval prompt printed before polling has the link.
+  const after = afterApprovalPrompt(cap.err());
+  assert.match(after, /The human denied this sign-in\. Nothing was connected\. Don't start another sign-in unless they ask for one\./);
+  assert.doesNotMatch(after, /CLEANSLOP_ACTION_REQUIRED|\/connect\/|Run `cleanslop login/);
+  assert.equal(deps.fs.exists(pendingLoginPath(deps)), false);
+});
+
+test("an already-used login code says so and points at whoami", async () => {
+  const fake = await startFakeServer((state) => {
+    state.tokenError = {
+      status: 400,
+      body: { error: "invalid_grant", error_description: "This device_code was already used." },
+    };
+  });
+  cleanups.push(fake.close);
+  const { deps, cap } = makeDeps({ origin: fake.origin, home: tempHome() });
+  assert.equal(await runCli(["login"], deps), 10);
+  const after = afterApprovalPrompt(cap.err());
+  assert.match(after, /already used, so this login can't finish\. Run `cleanslop whoami`/);
+  assert.doesNotMatch(after, /\/connect\//);
 });
 
 test("logout revokes the bearer and deletes local creds", async () => {
@@ -402,4 +470,137 @@ test("logout --all still deletes local data when an origin does not confirm revo
   // Nothing saved: still a clean exit.
   const empty = makeDeps({ origin: fake.origin, home });
   assert.equal(await runCli(["logout", "--all"], empty.deps), 0);
+});
+
+test("login --google asks for the Google page and names the masked email", async () => {
+  const fake = await startFakeServer((state) => {
+    state.googleLogin = true;
+    state.tokenOverride = {
+      access_token: TEST_TOKEN,
+      account: { github_login: null, email_masked: "a***@e***.com" },
+    };
+  });
+  cleanups.push(fake.close);
+  const home = tempHome();
+  const { deps, cap } = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--google"], deps), 0);
+  assert.match(cap.out(), /Connected as a\*\*\*@e\*\*\*\.com \(Google\)/);
+  assertNoToken(cap.out() + cap.err());
+
+  // whoami names the Google account even while uploads (Link's old signal) are on.
+  Object.assign(fake.state, { login: null, emailMasked: "a***@e***.com", signInWith: "google", uploads: true });
+  const who = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["whoami"], who.deps), 0);
+  assert.match(who.cap.out(), /Connected as a\*\*\*@e\*\*\*\.com \(Google\)/);
+  assert.doesNotMatch(who.cap.out(), /\(Link\)/);
+});
+
+test("login --google stops on a server that ignores the provider", async () => {
+  const fake = await startFakeServer();
+  cleanups.push(fake.close);
+  const { deps, cap } = makeDeps({ origin: fake.origin, home: tempHome() });
+  assert.notEqual(await runCli(["login", "--google"], deps), 0);
+  assert.match(cap.err(), /Google sign-in isn't available/);
+  assert.doesNotMatch(cap.err(), /CLEANSLOP_ACTION_REQUIRED: approve/);
+  assert.equal(deps.fs.exists(credentialsPath(deps)), false);
+});
+
+test("login --google stops with the same policy exit when the server has Google off", async () => {
+  const fake = await startFakeServer((state) => {
+    state.deviceStartError = {
+      status: 400,
+      body: { error: "invalid_request", message: "Google sign-in is not available on this server." },
+    };
+  });
+  cleanups.push(fake.close);
+  const { deps, cap } = makeDeps({ origin: fake.origin, home: tempHome() });
+  assert.equal(await runCli(["login", "--google"], deps), 12);
+  assert.match(cap.err(), /Google sign-in isn't available/);
+});
+
+test("login --google --no-wait asks about Google, and its resume says Google", async () => {
+  const fake = await startFakeServer((state) => {
+    state.googleLogin = true;
+    state.tokenOverride = {
+      access_token: TEST_TOKEN,
+      account: { github_login: null, email_masked: "a***@e***.com" },
+    };
+  });
+  cleanups.push(fake.close);
+  const home = tempHome();
+  const first = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--google", "--no-wait"], first.deps), 10);
+  const question = questionFrom(first.cap.err());
+  assert.equal(question?.id, "google_approval");
+  assert.match(question?.question ?? "", /continue with Google/);
+  assert.equal(question?.options[0]?.run, "cleanslop login --google --resume");
+
+  const second = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--google", "--resume"], second.deps), 0);
+  assert.match(second.cap.out(), /Connected as a\*\*\*@e\*\*\*\.com \(Google\)/);
+});
+
+test("login --google --resume refuses a pending GitHub login", async () => {
+  const fake = await startFakeServer();
+  cleanups.push(fake.close);
+  const home = tempHome();
+  const first = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--no-wait"], first.deps), 10);
+  const second = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--google", "--resume"], second.deps), 10);
+  assert.match(second.cap.err(), /pending login is a GitHub sign-in/);
+  assert.equal(second.deps.fs.exists(pendingLoginPath(second.deps)), true);
+});
+
+test("login --resume treats a server expired_token as expired even inside the poll grace", async () => {
+  const fake = await startFakeServer((state) => {
+    state.tokenError = {
+      status: 400,
+      body: { error: "expired_token", error_description: "This device_code has expired." },
+    };
+  });
+  cleanups.push(fake.close);
+  const home = tempHome();
+  const first = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--no-wait"], first.deps), 10);
+  const second = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["login", "--resume"], second.deps), 10);
+  assert.match(second.cap.err(), /CLEANSLOP_ACTION_REQUIRED: reauth/);
+  assert.match(second.cap.err(), /expired/);
+  assert.match(second.cap.err(), /cleanslop login/);
+  assert.doesNotMatch(second.cap.err(), /connect\/WDJB-MJHT/);
+  assert.doesNotMatch(second.cap.err(), /Code: WDJB-MJHT/);
+  assert.equal(second.deps.fs.exists(pendingLoginPath(second.deps)), false);
+});
+
+test("an expired Google login says to run login --google again", async () => {
+  const fake = await startFakeServer((state) => {
+    state.googleLogin = true;
+    // What the server really sends for an expired code.
+    state.tokenError = {
+      status: 400,
+      body: { error: "expired_token", error_description: "This device_code has expired." },
+    };
+  });
+  cleanups.push(fake.close);
+  const { deps, cap } = makeDeps({ origin: fake.origin, home: tempHome() });
+  assert.equal(await runCli(["login", "--google"], deps), 10);
+  const after = afterApprovalPrompt(cap.err());
+  assert.match(after, /The sign-in code expired before it was approved\. Run `cleanslop login --google` again for a new one\./);
+  // The dead link and code are not repeated.
+  assert.doesNotMatch(after, /\/connect\//);
+});
+
+test("--google goes only with login", async () => {
+  for (const argv of [["--google"], ["scan", "--google"], ["whoami", "--google"]]) {
+    const { deps, cap } = makeDeps({ origin: "http://127.0.0.1:1", home: tempHome() });
+    assert.equal(await runCli(argv, deps), 2);
+    assert.match(cap.err(), /--google goes with login/);
+  }
+});
+
+test("login rejects --link with --google", async () => {
+  const { deps, cap } = makeDeps({ origin: "http://127.0.0.1:1", home: tempHome() });
+  assert.notEqual(await runCli(["login", "--link", "--google"], deps), 0);
+  assert.match(cap.err(), /either --link or --google/);
 });

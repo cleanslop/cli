@@ -246,9 +246,13 @@ export async function planPack(deps: CliDeps, cwd = deps.env.cwd()): Promise<Pac
   };
 }
 
-export function formatPackSummary(plan: PackPlan, dryRun: boolean): string {
+export function formatPackSummary(
+  plan: PackPlan,
+  dryRun: boolean,
+  opts?: { canUpload?: boolean }
+): string {
   const lines = [
-    dryRun ? "Would upload:" : "Uploading:",
+    dryRun ? "Local upload preview:" : "Uploading:",
     `  ${plan.fileCount} files, ${plan.bytes} bytes`,
     `  directory ${plan.directoryName}`,
   ];
@@ -261,6 +265,12 @@ export function formatPackSummary(plan: PackPlan, dryRun: boolean): string {
     }
     if (plan.excluded.length > topExcluded.length) {
       lines.push(`    … ${plan.excluded.length - topExcluded.length} more`);
+    }
+  }
+  if (dryRun) {
+    lines.push("Nothing was uploaded or started.");
+    if (opts?.canUpload === false) {
+      lines.push("Local file uploads aren't enabled for this agent.");
     }
   }
   return `${lines.join("\n")}\n`;

@@ -44,6 +44,8 @@ export type ParsedArgs = {
   consent: string | null;
   reply: string | null;
   link: boolean;
+  /** login: sign in with Google on the approval page. */
+  google: boolean;
   agree: boolean;
   acceptTerms: boolean;
   yesShareEmail: boolean;
@@ -101,7 +103,7 @@ export type AgentScan = {
   error?: { code: string; message: string } | null;
   pollAfterSec?: number;
   next?: { action: string; afterSec: number; message: string };
-  links?: { report_md?: string; report_json?: string; web?: string };
+  links?: { report_md?: string; report_json?: string; web?: string | null };
 };
 
 export type AgentErrorBody = {
@@ -122,6 +124,8 @@ export type MeResponse = {
     githubLogin?: string | null;
     emailMasked?: string | null;
     emailVerified?: boolean;
+    /** `github`, `link` or `google`; absent from older servers. */
+    signInWith?: string | null;
   };
   grant?: { id?: string; label?: string; scopes?: string };
   quota?: {
@@ -144,10 +148,15 @@ export type MeResponse = {
     scanCostMin?: number;
     scanCostMax?: number;
   };
-  links?: { account?: string; topUp?: string };
+  links?: { account?: string | null; topUp?: string | null };
   uploads?: boolean;
   /** GitHub grant: may upload the local files when the pushed commit can't be scanned. */
   uploadFallback?: boolean;
+  /**
+   * This account can scan GitHub repos. Absent on older servers: fall back to
+   * `user.githubLogin`. False for a Link- or Google-only account.
+   */
+  github?: boolean;
   link?: { verified?: boolean; emailMasked?: string | null };
   /** Link account with web billing on: where the human manages the plan. */
   webBilling?: { url?: string; emailMasked?: string } | null;
@@ -164,6 +173,8 @@ export type DeviceStartResponse = {
   verification_uri_complete: string;
   expires_in: number;
   interval: number;
+  /** Echoed when the server honored `provider` (`--google`). */
+  provider?: string;
 };
 
 export type DeviceTokenResponse = {

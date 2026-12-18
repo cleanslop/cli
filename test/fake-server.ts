@@ -23,7 +23,7 @@ export type FakeState = {
   pendingPolls: number;
   slowDownOnce: boolean;
   token: string;
-  login: string;
+  login: string | null;
   grantId: string;
   revoked: string[];
   created: unknown[];
@@ -45,6 +45,8 @@ export type FakeState = {
   expiresIn: number;
   deviceStartError: { status: number; body: Record<string, unknown> } | null;
   deviceOverride: Record<string, unknown> | null;
+  /** Answer `provider: "google"` to a start that asked for it, as a server with Google on. */
+  googleLogin: boolean;
   tokenOverride: Record<string, unknown> | null;
   tokenError: { status: number; body: Record<string, unknown> } | null;
   scanGetError: { status: number; body: unknown } | null;
@@ -58,6 +60,8 @@ export type FakeState = {
   beforeScanGet?: (state: FakeState) => void;
   origin: string;
   uploads: boolean;
+  /** GET /me `github`; null omits the field (older server). */
+  github: boolean | null;
   webBilling: { url: string; emailMasked: string } | null;
   /** GET /me `quota` and `linkPlans`. */
   meQuota: Record<string, unknown>;
@@ -73,6 +77,8 @@ export type FakeState = {
   billingLinkReply: { status: number; body: unknown } | null;
   uploadFallback: boolean;
   emailMasked: string | null;
+  /** GET /me `user.signInWith`; omitted when null. */
+  signInWith: string | null;
   uploaded: unknown[];
   uploadId: string;
   linkStarts: unknown[];
@@ -193,6 +199,7 @@ export async function startFakeServer(
     expiresIn: 600,
     deviceStartError: null,
     deviceOverride: null,
+    googleLogin: false,
     tokenOverride: null,
     tokenError: null,
     scanGetError: null,
@@ -204,6 +211,7 @@ export async function startFakeServer(
     shareError: null,
     origin: "http://127.0.0.1",
     uploads: false,
+    github: null,
     webBilling: null,
     meQuota: { plan: "free", remaining: 3 },
     meCreditBalance: null,
@@ -214,6 +222,7 @@ export async function startFakeServer(
     billingLinkReply: null,
     uploadFallback: false,
     emailMasked: "o***@g***.com",
+    signInWith: null,
     uploaded: [],
     uploadId: "upl_1",
     linkStarts: [],
@@ -257,6 +266,8 @@ export async function startFakeServer(
           json(res, state.deviceStartError.status, state.deviceStartError.body);
           return;
         }
+        const google =
+          state.googleLogin && (body as { provider?: unknown } | null)?.provider === "google";
         json(res, 200, state.deviceOverride ?? {
           device_code: state.deviceCode,
           user_code: state.userCode,
@@ -264,6 +275,7 @@ export async function startFakeServer(
           verification_uri_complete: `http://127.0.0.1/connect/${state.userCode}`,
           expires_in: state.expiresIn,
           interval: 5,
+          ...(google ? { provider: "google" } : {}),
         });
         return;
       }
@@ -323,7 +335,11 @@ export async function startFakeServer(
           return;
         }
         json(res, 200, {
-          user: { githubLogin: state.login, emailMasked: state.emailMasked },
+          user: {
+            githubLogin: state.login,
+            emailMasked: state.emailMasked,
+            ...(state.signInWith ? { signInWith: state.signInWith } : {}),
+          },
           grant: { id: state.grantId, label: "cli", scopes: "scan report email" },
           quota: state.meQuota,
           ...(state.meCreditBalance ? { creditBalance: state.meCreditBalance } : {}),
@@ -331,6 +347,7 @@ export async function startFakeServer(
           ...(state.securityScans == null ? {} : { securityScans: state.securityScans }),
           uploads: state.uploads,
           uploadFallback: state.uploadFallback,
+          ...(state.github == null ? {} : { github: state.github }),
           link: { verified: state.uploads, emailMasked: state.emailMasked },
           ...(state.webBilling ? { webBilling: state.webBilling } : {}),
         });

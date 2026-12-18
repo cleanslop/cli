@@ -598,6 +598,71 @@ test("credits buy usage and payment-failed delete the pending file", async () =>
   assert.equal(await runCli(["credits", "buy", "--link"], bareDeps.deps), 11);
   assert.match(bareDeps.cap.err(), /Link credit packs are not available/);
 
+  const checkout = await startFakeServer((state) => {
+    state.offers = {
+      payment: {
+        methods: [{ kind: "checkout", url: "https://app.example/credits?from=agent" }],
+      },
+    };
+  });
+  cleanups.push(checkout.close);
+  const checkoutDeps = makeDeps({
+    origin: checkout.origin,
+    home,
+    envExtra: { CLEANSLOP_TOKEN: TEST_TOKEN },
+  });
+  assert.equal(await runCli(["credits", "buy", "--link"], checkoutDeps.deps), 11);
+  assert.match(checkoutDeps.cap.err(), /Buy scan credits at /);
+  assert.match(checkoutDeps.cap.err(), /\/credits\?from=agent/);
+  assert.match(checkoutDeps.cap.err(), /GitHub account this CLI uses/);
+  const checkoutQuestion = questionFrom(checkoutDeps.cap.err());
+  assert.equal(checkoutQuestion?.id, "web_checkout");
+  assert.deepEqual(
+    checkoutQuestion?.options.map((o) => [o.label, o.next ?? null]),
+    [
+      [
+        "Done",
+        "rerun the scan that ran out of credits, if any; otherwise run cleanslop whoami",
+      ],
+      ["Not now", null],
+    ]
+  );
+
+  const checkoutPromo = await startFakeServer((state) => {
+    state.offers = {
+      payment: {
+        methods: [{ kind: "checkout", url: "https://app.example/credits?from=agent" }],
+        promo: { command: "cleanslop redeem <code>", mcpTool: "promo_redeem" },
+      },
+    };
+  });
+  cleanups.push(checkoutPromo.close);
+  const promoDeps = makeDeps({
+    origin: checkoutPromo.origin,
+    home,
+    envExtra: { CLEANSLOP_TOKEN: TEST_TOKEN },
+    stdinIsTTY: false,
+  });
+  assert.equal(await runCli(["credits", "buy", "--link"], promoDeps.deps), 10);
+  const promoQuestion = questionFrom(promoDeps.cap.err());
+  assert.equal(promoQuestion?.id, "top_up_method");
+  assert.deepEqual(
+    promoQuestion?.options.map((o) => o.value),
+    ["checkout", "promo", "none"]
+  );
+  assert.equal(promoQuestion?.options[0]?.run, "cleanslop credits buy --link --no-promo");
+  assert.equal(promoQuestion?.options[0]?.next, undefined);
+  assert.match(promoDeps.cap.err(), /If they have a CleanSlop promo code instead/);
+
+  const noPromoDeps = makeDeps({
+    origin: checkoutPromo.origin,
+    home,
+    envExtra: { CLEANSLOP_TOKEN: TEST_TOKEN },
+    stdinIsTTY: false,
+  });
+  assert.equal(await runCli(["credits", "buy", "--link", "--no-promo"], noPromoDeps.deps), 11);
+  assert.equal(questionFrom(noPromoDeps.cap.err())?.id, "web_checkout");
+
   const fake = await startFakeServer((state) => {
     state.purchaseError = {
       status: 402,
@@ -1715,7 +1780,7 @@ test("an agent's credits buy names the monthly plan for a Link-only account", as
     assert.equal(await runCli(argv, deps), 10, cap.err());
     return cap.err();
   };
-  const hint = /For a monthly plan instead, run `cleanslop billing`/;
+  const hint = /To buy credits or a plan on the website instead, run `cleanslop billing`/;
 
   const first = await run(["credits", "buy", "--link", "--no-wait"]);
   assert.match(first, hint);

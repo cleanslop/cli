@@ -57,10 +57,11 @@ export type MonthlyPlanRoute = "link" | "web";
 /** Questions hold at most four options (Claude Code AskUserQuestion). */
 const MAX_QUESTION_OPTIONS = 4;
 
+/** The website sells one-time credits as well as plans. */
 export const WEB_BILLING_OPTION: ActionQuestionOption = {
   value: "web_billing",
-  label: "Monthly plan",
-  description: "Subscribe on the CleanSlop website",
+  label: "Credits or plan",
+  description: "Buy credits or subscribe on the CleanSlop website",
   run: BILLING_COMMAND,
 };
 
@@ -88,8 +89,9 @@ export function monthlyPlanOffered(json: unknown): MonthlyPlanRoute | null {
 
 export function withWebBillingHint(prompt: string, route: MonthlyPlanRoute | null): string {
   if (!route) return prompt;
-  const command = route === "link" ? PLAN_COMMAND : BILLING_COMMAND;
-  return `${prompt} For a monthly plan instead, run \`${command}\` and relay what it prints.`;
+  return route === "link"
+    ? `${prompt} For a monthly plan instead, run \`${PLAN_COMMAND}\` and relay what it prints.`
+    : `${prompt} To buy credits or a plan on the website instead, run \`${BILLING_COMMAND}\` and relay what it prints.`;
 }
 
 /** Adds "Monthly plan" before the last option ("Not now") when the question has room. */

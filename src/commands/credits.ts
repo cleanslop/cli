@@ -47,6 +47,10 @@ import {
 } from "../top-up.js";
 import type { ParsedArgs } from "../types.js";
 
+/** After web Checkout: do not rerun `credits buy`, which would solicit payment again. */
+const AFTER_WEB_CHECKOUT =
+  "rerun the scan that ran out of credits, if any; otherwise run cleanslop whoami";
+
 /** Credits in each pack (4 credits = one flat scan; size-based scans cost 1 to 20). */
 const CREDIT_PACKS = {
   p5: 20,
@@ -716,6 +720,47 @@ async function fetchStripeSptOffer(
   }
   const offer = stripeSptOfferFromErrorBody(result.json, packHint);
   if (offer) return offer;
+  const checkoutUrl = checkoutUrlFromOffers(result.json);
+  if (checkoutUrl) {
+    const prompt = `Link credit packs are not available. Buy scan credits at ${checkoutUrl} with the GitHub account this CLI uses.`;
+    if (agentPicks && !args.noPromo && promoOffered(result.json)) {
+      throw actionError("Choose how to add scans.", {
+        kind: "ask_human",
+        humanPrompt: withWebBillingHint(
+          withPromoHint(
+            "Link credit packs are not available. Ask whether the human wants to buy scan credits on the web or redeem a promo code.",
+            true
+          ),
+          web
+        ),
+        url: checkoutUrl,
+        question: withWebBillingOption(
+          topUpQuestion(
+            {
+              value: "checkout",
+              label: "Buy on the web",
+              description: "Pay in the browser",
+              run: `${BUY_COMMAND} --no-promo`,
+            },
+            "This account can still use a CleanSlop promo code. How do you want to add scans?"
+          ),
+          web
+        ),
+      });
+    }
+    throw new CliError(prompt, EXIT_PAYMENT, {
+      kind: "ask_human",
+      humanPrompt: `Link credit packs are not available. Ask the human to buy scan credits at ${checkoutUrl} with the GitHub account this CLI uses.`,
+      url: checkoutUrl,
+      question: doneQuestion({
+        id: "web_checkout",
+        header: "Add scans",
+        question: `Buy scan credits at ${checkoutUrl} with the GitHub account this CLI uses. Done?`,
+        then: { next: AFTER_WEB_CHECKOUT },
+        notNow: "Buy nothing",
+      }),
+    });
+  }
   const message =
     asRecord(asRecord(result.json)?.payment)?.message;
   const text =
@@ -723,6 +768,18 @@ async function fetchStripeSptOffer(
       ? message.trim()
       : "Link credit packs are not available for this account.";
   throw new CliError(text, EXIT_PAYMENT, { kind: "ask_human", humanPrompt: text });
+}
+
+function checkoutUrlFromOffers(json: unknown): string | null {
+  const payment = asRecord(asRecord(json)?.payment);
+  const methods = Array.isArray(payment?.methods) ? payment.methods : [];
+  for (const method of methods) {
+    const rec = asRecord(method);
+    if (rec?.kind === "checkout" && typeof rec.url === "string" && rec.url.trim()) {
+      return rec.url.trim();
+    }
+  }
+  return null;
 }
 
 /**

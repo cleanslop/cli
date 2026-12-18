@@ -1,5 +1,5 @@
 import { CLIENT_ID } from "../config.js";
-import { offerGithubAfterLinkFailure } from "../connect.js";
+import { offerOthersAfterLinkFailure } from "../connect.js";
 import { resolveOrigin } from "../credentials.js";
 import type { CliDeps, HttpResult } from "../deps.js";
 import { CliError, EXIT_OK, EXIT_POLICY, EXIT_UNEXPECTED } from "../exit.js";
@@ -53,8 +53,8 @@ async function signInWithLink(
 ): Promise<number | "terms_required"> {
   // Any non-blank value is consent; the server records its own current terms.
   const acceptTerms = consentSource ? "current" : null;
-  const attestation = await linkAttestation(deps, { mode: linkAuthMode(args) }).catch(
-    offerGithubAfterLinkFailure
+  const attestation = await linkAttestation(deps, { mode: linkAuthMode(args) }).catch((err) =>
+    offerOthersAfterLinkFailure(deps, origin, err)
   );
 
   const started = await httpRequest(deps, origin, "POST", "/oauth/link", {
@@ -70,7 +70,7 @@ async function signInWithLink(
   const presented = await presentLinkIdentity(deps, {
     aud: challenge.aud,
     nonce: challenge.nonce,
-  }).catch(offerGithubAfterLinkFailure);
+  }).catch((err) => offerOthersAfterLinkFailure(deps, origin, err));
   const completed = await httpRequest(deps, origin, "POST", "/oauth/link", {
     headers: {
       Authorization: attestation.authorization,

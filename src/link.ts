@@ -5,6 +5,7 @@ import {
   LINK_CLI_MIN_VERSION,
   LINK_CLI_NPX_TIMEOUT_MS,
   LINK_CLI_PACKAGE,
+  LINK_CLI_PROBE_TIMEOUT_MS,
   LINK_CLI_TIMEOUT_MS,
 } from "./config.js";
 import { configDir } from "./credentials.js";
@@ -283,6 +284,23 @@ async function resolveLinkCli(deps: CliDeps): Promise<ResolvedLinkCli> {
   }
   resolvedLinkCli.set(deps, resolved);
   return resolved;
+}
+
+/**
+ * Whether this person already has Stripe's link-cli: `CLEANSLOP_LINK_CLI`, or
+ * `link-cli` on PATH, new enough. Never the npx copy (no download just to
+ * choose a label), and never throws: a failed probe means not installed.
+ */
+export async function linkCliInstalled(deps: CliDeps): Promise<boolean> {
+  try {
+    const runtime = await linkCliRuntime(deps);
+    const override = linkCliOverride(deps);
+    const cmd: LinkCliCommand = override ? { file: override, prefix: [] } : PATH_LINK_CLI;
+    const probe = await execLinkCli(deps, cmd, runtime, ["--version"], LINK_CLI_PROBE_TIMEOUT_MS);
+    return probe.ok && linkCliVersionAtLeast(probe.stdout);
+  } catch {
+    return false;
+  }
 }
 
 export async function runLinkCli(

@@ -13,6 +13,7 @@ import {
   CliError,
   EXIT_ACTION,
   EXIT_OK,
+  EXIT_POLICY,
   EXIT_UNEXPECTED,
   usageError,
 } from "../exit.js";
@@ -37,7 +38,15 @@ async function repoHint(deps: CliDeps): Promise<string | undefined> {
   return parseGithubRemote(remote.stdout)?.fullName;
 }
 
-export const GITHUB_RESUME_COMMAND = "cleanslop login --resume";
+export const LOGIN_RESUME_COMMAND = "cleanslop login --resume";
+const GOOGLE_LOGIN_RESUME_COMMAND = "cleanslop login --google --resume";
+
+type Provider = "github" | "google";
+
+/** What to run to start this sign-in over. */
+function restartCommand(provider: Provider): string {
+  return provider === "google" ? "cleanslop login --google" : "cleanslop login";
+}
 
 /** `--no-wait` exits after printing, so it also asks the human to say when they approved. */
 function printApproval(
@@ -46,8 +55,9 @@ function printApproval(
     verificationUriComplete: string;
     userCode: string;
   },
-  opts: { askDone?: boolean } = {}
+  opts: { askDone?: boolean; provider?: Provider } = {}
 ): void {
+  const google = opts.provider === "google";
   const url = device.verificationUriComplete;
   const code = device.userCode;
   deps.io.stderr(`${url}\n`);
@@ -63,10 +73,12 @@ function printApproval(
       "",
       ...questionLines(
         doneQuestion({
-          id: "github_approval",
+          id: google ? "google_approval" : "github_approval",
           header: "Approve",
-          question: `Open ${url}, confirm code ${code}, and approve CleanSlop. Done?`,
-          then: { run: GITHUB_RESUME_COMMAND },
+          question: google
+            ? `Open ${url}, confirm code ${code}, continue with Google, and approve CleanSlop. Done?`
+            : `Open ${url}, confirm code ${code}, and approve CleanSlop. Done?`,
+          then: { run: google ? GOOGLE_LOGIN_RESUME_COMMAND : LOGIN_RESUME_COMMAND },
         })
       )
     );
@@ -83,10 +95,14 @@ async function pollDeviceToken(
     verificationUriComplete: string;
     interval: number;
     expiresAt: number;
-  }
+    provider: Provider;
+  },
+  opts: { announcePending?: boolean } = {}
 ): Promise<number> {
+  const restart = restartCommand(device.provider);
   let intervalMs = Math.max(3, device.interval) * 1000;
   const deadline = devicePollDeadline(device.expiresAt);
+  let announced = !opts.announcePending;
 
   while (deps.clock.now() < deadline) {
     await deps.clock.sleep(intervalMs);
@@ -122,30 +138,44 @@ async function pollDeviceToken(
         grantId: issued.grant_id ?? null,
       });
       deletePendingLogin(deps);
-      const label = login ? `@${login}` : "your GitHub account";
-      deps.io.stdout(`Connected as ${label}\n`);
+      const label = login
+        ? `@${login}`
+        : (issued.account?.email_masked ?? "your CleanSlop account");
+      deps.io.stdout(`Connected as ${label}${device.provider === "google" ? " (Google)" : ""}\n`);
       return EXIT_OK;
     }
     if (err === "authorization_pending") {
+      if (!announced) {
+        printApproval(deps, {
+          verificationUriComplete: device.verificationUriComplete,
+          userCode: device.userCode,
+        }, { provider: device.provider });
+        announced = true;
+      }
       continue;
     }
     if (err === "slow_down") {
       intervalMs += 5000;
       continue;
     }
-    if (err === "access_denied" || err === "expired_token" || err === "invalid_grant") {
+    if (err === "access_denied") {
       deletePendingLogin(deps);
-      throw actionError(
-        body.error_description ?? body.message ?? err,
-        {
-          kind: "approve",
-          humanPrompt:
-            body.error_description ??
-            "The human denied or the code expired. Run `cleanslop login` again.",
-          url: device.verificationUriComplete,
-          code: device.userCode,
-        }
+      // The human said no: stop. No link, and no command to try again.
+      throw new CliError(
+        "The human denied this sign-in. Nothing was connected. Don't start another sign-in unless they ask for one.",
+        EXIT_POLICY
       );
+    }
+    if (err === "expired_token" || err === "invalid_grant") {
+      deletePendingLogin(deps);
+      // The old link and code are dead: say how to start over, without them.
+      throw actionError(body.error_description ?? body.message ?? err, {
+        kind: "reauth",
+        humanPrompt:
+          err === "expired_token"
+            ? `The sign-in code expired before it was approved. Run \`${restart}\` again for a new one.`
+            : `This sign-in code was already used, so this login can't finish. Run \`cleanslop whoami\` to see whether this machine is connected; if it isn't, run \`${restart}\`.`,
+      });
     }
     throw new CliError(
       body.error_description ?? body.message ?? "Token poll failed.",
@@ -155,10 +185,8 @@ async function pollDeviceToken(
 
   deletePendingLogin(deps);
   throw actionError("Device login timed out.", {
-    kind: "approve",
-    humanPrompt: "The device code expired. Run `cleanslop login` again.",
-    url: device.verificationUriComplete,
-    code: device.userCode,
+    kind: "reauth",
+    humanPrompt: `The sign-in code expired before it was approved. Run \`${restart}\` again for a new one.`,
   });
 }
 
@@ -180,29 +208,37 @@ export async function runLogin(
     if (!pending || pending.origin !== origin) {
       throw actionError("No pending device login for this origin.", {
         kind: "approve",
-        humanPrompt: "Run `cleanslop login --no-wait` and ask the human to approve the code.",
+        humanPrompt: `Run \`${restartCommand(args.google ? "google" : "github")} --no-wait\` and ask the human to approve the code.`,
+      });
+    }
+    const provider: Provider = pending.provider === "google" ? "google" : "github";
+    if (args.google && provider !== "google") {
+      throw actionError("The pending login is a GitHub sign-in, not Google.", {
+        kind: "approve",
+        humanPrompt:
+          "Run `cleanslop login --resume` to finish it, or `cleanslop login --google --no-wait` to start a Google sign-in instead.",
       });
     }
     if (deps.clock.now() >= devicePollDeadline(pending.expiresAt)) {
       deletePendingLogin(deps);
       throw actionError("The pending device code expired.", {
-        kind: "approve",
-        humanPrompt: "Run `cleanslop login` again.",
-        url: pending.verificationUriComplete,
-        code: pending.userCode,
+        kind: "reauth",
+        humanPrompt: `The sign-in code expired before it was approved. Run \`${restartCommand(provider)}\` again for a new one.`,
       });
     }
-    printApproval(deps, {
-      verificationUriComplete: pending.verificationUriComplete,
-      userCode: pending.userCode,
-    });
-    return pollDeviceToken(deps, origin, {
-      deviceCode: pending.deviceCode,
-      userCode: pending.userCode,
-      verificationUriComplete: pending.verificationUriComplete,
-      interval: pending.interval,
-      expiresAt: pending.expiresAt,
-    });
+    return pollDeviceToken(
+      deps,
+      origin,
+      {
+        deviceCode: pending.deviceCode,
+        userCode: pending.userCode,
+        verificationUriComplete: pending.verificationUriComplete,
+        interval: pending.interval,
+        expiresAt: pending.expiresAt,
+        provider,
+      },
+      { announcePending: true }
+    );
   }
 
   const started = await httpRequest(
@@ -217,11 +253,19 @@ export async function runLogin(
         agent: detectAgentHint(deps.env),
         host: deps.env.hostname().slice(0, 64),
         repo: await repoHint(deps),
+        ...(args.google ? { provider: "google" } : {}),
       },
     }
   );
   if (started.status >= 400) {
     const body = asErrorBody(started.json);
+    // Google off here: the same policy refusal as a server that predates it.
+    if (args.google && started.status === 400 && body.error === "invalid_request") {
+      throw new CliError(
+        `Google sign-in isn't available on ${origin}. Nothing was changed.`,
+        EXIT_POLICY
+      );
+    }
     throw new CliError(
       body.message ?? body.error_description ?? "Could not start device login.",
       started.status === 503 ? EXIT_UNEXPECTED : EXIT_ACTION
@@ -236,7 +280,15 @@ export async function runLogin(
   ) {
     throw new CliError("Device authorization response was invalid.", EXIT_UNEXPECTED);
   }
+  // A server from before `--google` ignores it and would show a GitHub page.
+  if (args.google && device.provider !== "google") {
+    throw new CliError(
+      `Google sign-in isn't available on ${origin} yet. Nothing was changed.`,
+      EXIT_POLICY
+    );
+  }
 
+  const provider: Provider = args.google ? "google" : "github";
   const intervalSec = Math.max(3, Number(device.interval) || 5);
   const expiresSec = Number(device.expires_in);
   const ttlSec = Number.isFinite(expiresSec) ? expiresSec : 600;
@@ -248,7 +300,7 @@ export async function runLogin(
       verificationUriComplete: device.verification_uri_complete,
       userCode: device.user_code,
     },
-    { askDone: args.noWait }
+    { askDone: args.noWait, provider }
   );
 
   if (args.noWait) {
@@ -260,6 +312,7 @@ export async function runLogin(
       verificationUriComplete: device.verification_uri_complete,
       expiresAt,
       interval: intervalSec,
+      ...(provider === "google" ? { provider } : {}),
     });
     return EXIT_ACTION;
   }
@@ -270,5 +323,6 @@ export async function runLogin(
     verificationUriComplete: device.verification_uri_complete,
     interval: intervalSec,
     expiresAt,
+    provider,
   });
 }

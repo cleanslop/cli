@@ -1,6 +1,6 @@
 {
   "name": "@cleanslop/cli",
-  "version": "0.2.0",
+  "version": "0.2.3",
   "description": "CleanSlop CLI — readiness scans from your coding agent",
   "keywords": [
     "code-review",

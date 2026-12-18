@@ -67,6 +67,7 @@ function emptyArgs(defaultWaitMs: number): ParsedArgs {
     consent: null,
     reply: null,
     link: false,
+    google: false,
     agree: false,
     acceptTerms: false,
     yesShareEmail: false,
@@ -153,6 +154,9 @@ export function parseArgs(
         break;
       case "--link":
         out.link = true;
+        break;
+      case "--google":
+        out.google = true;
         break;
       case "--agree":
         out.agree = true;
@@ -281,6 +285,12 @@ export function parseArgs(
   if (out.dontAskAgain && out.confirmCredits == null) {
     throw usageError("--dont-ask-again goes with --confirm-credits <credits>");
   }
+  if (out.link && out.google) {
+    throw usageError("Use either --link or --google, not both.");
+  }
+  if (out.google && out.command !== "login") {
+    throw usageError("--google goes with login: cleanslop login --google");
+  }
   return out;
 }
 
@@ -289,7 +299,7 @@ export const HELP_TEXT = `cleanslop — CleanSlop agent CLI
 Usage:
   cleanslop [scan] [--wait [duration]] [--json] [--full] [--security] [--force] [--preview] [--upload]
                  [--confirm-credits <credits> [--dont-ask-again]]
-  cleanslop login [--link] [--agree] [--no-wait | --resume]
+  cleanslop login [--link [--agree] | --google] [--no-wait | --resume]
   cleanslop link-identity [--no-wait | --resume]
   cleanslop credits buy --link [--pack p5] [--no-promo] [--no-wait | --resume]
   cleanslop redeem <code>
@@ -307,12 +317,15 @@ Usage:
   cleanslop feedback --replies
 
 scan is the default command. GitHub App repos, or a packed upload when /me
-reports uploads:true (Link). With uploadFallback:true (GitHub), a folder not
-on GitHub asks whether to upload its files, and a dirty or unpushed checkout
-asks whether to upload them or push first. --dry-run on scan lists the upload pack.
+reports github:false and uploads:true (Link and Google, no GitHub). A GitHub
+account (github:true) scans from GitHub even when signed in with Link. With
+uploadFallback:true (GitHub), a folder not on GitHub asks whether to upload its
+files, and a dirty or unpushed checkout asks whether to upload them or push
+first. --dry-run on scan lists the upload pack.
 
-billing (Link accounts): prints where the human manages the plan and credits
-on the web and the masked email to enter there, then exits 10 to relay it.
+billing (Link and Google accounts): emails a sign-in link to this account's
+Link or Google address, prints the masked address it went to, then exits 10
+to relay it. The CLI never sees the link.
 
 feedback: sends the human's words to the CleanSlop team (ask first; no code,
 file contents, secrets or paths). --replies shows answers from the team.
@@ -343,13 +356,14 @@ Flags:
   --no-wait        login / link-identity / credits buy / plan: print what to approve and exit 10
   --resume         login / link-identity / credits buy / plan: continue a pending --no-wait approval
   --link           login: Stripe Link sign-up / sign-in (requires link-cli)
+  --google         login: Google sign-up / sign-in; the human approves in a browser. Scans upload local files
   --agree          login --link: pass only after the human answers yes to the quoted terms question
                    (--accept-terms --yes-share-email together still work)
   --pack           credits buy: p5, p15, or p40. Required without a terminal (the human picks); a terminal defaults to p5. Price and network id come from CleanSlop.
   --no-promo       credits buy: skip the promo-code choice (the human already chose to buy)
   --all            logout: revoke every saved token and delete all local CleanSlop data
                    (without it, logout signs out of this origin and drops its pending login and Link payment)
-  --dry-run        setup: print the plan. scan (upload): list the pack, upload nothing
+  --dry-run        setup: print the plan. scan: list the upload pack, start nothing
   --uninstall      setup: remove marker blocks / skill files
   --project        setup: project files instead of user scope
   --yes            setup: write in a non-TTY (otherwise non-TTY is a plan only)

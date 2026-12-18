@@ -34,13 +34,22 @@ export async function runWhoami(
     origin,
     githubLogin: login ?? null,
     emailMasked,
+    signInWith: me.user?.signInWith ?? null,
     uploads: me.uploads === true,
+    uploadFallback: me.uploadFallback === true,
+    github:
+      typeof me.github === "boolean" ? me.github : Boolean(me.user?.githubLogin),
     grantId: me.grant?.id ?? creds.grantId,
     tokenLast4: creds.last4,
     source: creds.source,
     quota: me.quota ?? null,
     creditBalance: me.creditBalance ?? null,
-    webBilling: me.webBilling?.url ? me.webBilling : null,
+    // The command, never the typed-address page: that can sign in to another
+    // account on the same address.
+    webBilling:
+      me.webBilling?.url && me.webBilling.emailMasked
+        ? { command: BILLING_COMMAND, emailMasked: me.webBilling.emailMasked }
+        : null,
     linkPlans: me.linkPlans === true,
   };
   if (args.json) {
@@ -50,7 +59,13 @@ export async function runWhoami(
   const label = login
     ? `@${login}`
     : emailMasked
-      ? `${emailMasked} (Link)`
+      ? `${emailMasked}${
+          payload.signInWith === "google"
+            ? " (Google)"
+            : me.link?.verified || me.link?.emailMasked
+              ? " (Link)"
+              : ""
+        }`
       : "unknown account";
   deps.io.stdout(`Connected as ${label}\n`);
   deps.io.stdout(`origin ${origin}\n`);

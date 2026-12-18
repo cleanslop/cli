@@ -22,12 +22,13 @@ import { isScanFinal, waitForScan } from "../wait.js";
 
 export async function runUploadScan(
   deps: CliDeps,
-  args: ParsedArgs
+  args: ParsedArgs,
+  opts?: { canUpload?: boolean }
 ): Promise<number> {
   const origin = resolveOrigin(deps);
   const creds = requireToken(deps, origin);
   const plan = await planPack(deps);
-  deps.io.stderr(formatPackSummary(plan, args.dryRun));
+  deps.io.stderr(formatPackSummary(plan, args.dryRun, opts));
   if (args.dryRun) return EXIT_OK;
 
   const archive = await writePackArchive(plan);

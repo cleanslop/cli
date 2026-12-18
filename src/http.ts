@@ -174,7 +174,7 @@ function outOfScansAction(body: AgentErrorBody, json: unknown): ActionRequired {
           web,
           web === "link"
             ? "This account is out of scans. Start a monthly CleanSlop plan paid with Link?"
-            : "This account is out of scans. Subscribe to a monthly plan on the CleanSlop website?"
+            : "This account is out of scans. Buy credits or a plan on the CleanSlop website?"
         ),
       };
     }

@@ -77,6 +77,9 @@ test("help and version", async () => {
   assert.match(cap.out(), /cleanslop/);
   assert.match(cap.out(), /8 minutes/);
   assert.match(cap.out(), /credits buy --link/);
+  assert.match(cap.out(), /emails a sign-in link to this account's/);
+  assert.doesNotMatch(cap.out(), /masked email to enter there/);
+  assert.match(cap.out(), /scan: list the upload pack, start nothing/);
   assert.match(cap.out(), /Price and network id come from CleanSlop/);
   assert.doesNotMatch(cap.out(), /--amount|--network-id|--spend-request-id/);
   assert.doesNotMatch(cap.out(), /CLEANSLOP_STRIPE_PROFILE_ID/);
@@ -294,7 +297,21 @@ test("whoami shows last4 only; unexpected errors exit 1", async () => {
   assert.match(linkWho.cap.out(), /billing on the web: run `cleanslop billing`/);
   const linkJson = makeDeps({ origin: fake.origin, home });
   assert.equal(await runCli(["whoami", "--json"], linkJson.deps), 0);
-  assert.deepEqual(JSON.parse(linkJson.cap.out()).webBilling, fake.state.webBilling);
+  // The command to run, never the typed-address page.
+  const linkJsonBody = JSON.parse(linkJson.cap.out()) as {
+    webBilling: { command: string; emailMasked: string };
+    uploadFallback: boolean;
+  };
+  assert.deepEqual(linkJsonBody.webBilling, {
+    command: "cleanslop billing",
+    emailMasked: "s***@p***.io",
+  });
+  assert.equal(linkJsonBody.uploadFallback, false);
+  fake.state.uploadFallback = true;
+  const fallbackJson = makeDeps({ origin: fake.origin, home });
+  assert.equal(await runCli(["whoami", "--json"], fallbackJson.deps), 0);
+  assert.equal(JSON.parse(fallbackJson.cap.out()).uploadFallback, true);
+  fake.state.uploadFallback = false;
 
   // Link plans on, free plan: point at `cleanslop plan`; billing is for credits.
   fake.state.meQuota = { plan: "free", planName: "Free", scanLimit: 1, remaining: 1 };
@@ -403,7 +420,9 @@ test("billing has the server email the sign-in link to a Link account", async ()
   assert.equal(sent.code, 10);
   assert.match(sent.err, /CLEANSLOP_ACTION_REQUIRED: ask_human/);
   assert.match(sent.err, /We emailed a sign-in link to s\*\*\*@p\*\*\*\.io\. Open it to subscribe/);
-  assert.match(sent.err, /No email\? Go to http:\/\/127\.0\.0\.1:\d+\/signin\/email\?from=agent and enter s\*\*\*@p\*\*\*\.io\./);
+  // Never the typed-address page: another account can share the address.
+  assert.match(sent.err, /No email after a few minutes\? Check spam, then run `cleanslop billing` again\./);
+  assert.doesNotMatch(sent.err, /signin\/email/);
   const sentQ = questionFrom(sent.err);
   assert.equal(sentQ?.id, "web_billing");
   assert.match(sentQ?.question ?? "", /Open the sign-in link we emailed to s\*\*\*@p\*\*\*\.io/);
@@ -424,8 +443,9 @@ test("billing has the server email the sign-in link to a Link account", async ()
   assert.deepEqual(JSON.parse(sentJson.out), {
     sent: true,
     expiresAt: "2026-10-16T12:15:00.000Z",
-    webBilling: fake.state.webBilling,
+    webBilling: { command: "cleanslop billing", emailMasked: "s***@p***.io" },
   });
+  assert.doesNotMatch(sentJson.out, /signin\/email/);
   assertNoToken(sent.out + sent.err + sentJson.out);
 
   fake.state.billingLinkReply = {
@@ -433,23 +453,34 @@ test("billing has the server email the sign-in link to a Link account", async ()
     body: { sent: false, reason: "rate_limited", webBilling: fake.state.webBilling },
   };
   const limited = await run(["billing"]);
-  assert.equal(limited.code, 10);
-  assert.match(limited.err, /Sign-in links already went to s\*\*\*@p\*\*\*\.io in the last 15 minutes/);
-  assert.match(questionFrom(limited.err)?.question ?? "", /Open the newest sign-in link/);
+  assert.equal(limited.code, 75);
+  assert.match(limited.err, /can't email another billing sign-in link right now\. Nothing was changed\. Run `cleanslop billing` again in 15 minutes/);
+  assert.doesNotMatch(limited.err, /newest|signin\/email/);
 
   fake.state.billingLinkReply = {
     status: 200,
     body: { sent: false, reason: "email_unavailable", webBilling: fake.state.webBilling },
   };
-  const typed = await run(["billing"]);
-  assert.equal(typed.code, 10);
-  assert.match(typed.err, /go to http:\/\/127\.0\.0\.1:\d+\/signin\/email\?from=agent and enter s\*\*\*@p\*\*\*\.io/);
-  const typedJson = await run(["billing", "--json"]);
-  assert.deepEqual(JSON.parse(typedJson.out), {
+  const unavailable = await run(["billing"]);
+  assert.equal(unavailable.code, 1);
+  assert.match(unavailable.err, /can't send email right now\. Nothing was changed/);
+  assert.doesNotMatch(unavailable.err, /signin\/email/);
+  const unavailableJson = await run(["billing", "--json"]);
+  assert.deepEqual(JSON.parse(unavailableJson.out), {
     sent: false,
     reason: "email_unavailable",
-    webBilling: fake.state.webBilling,
+    webBilling: { command: "cleanslop billing", emailMasked: "s***@p***.io" },
   });
+
+  // Ineligible: typing the address could reach another account, so no fallback.
+  fake.state.billingLinkReply = {
+    status: 200,
+    body: { sent: false, reason: "ineligible", webBilling: fake.state.webBilling },
+  };
+  const refused = await run(["billing"]);
+  assert.equal(refused.code, 12);
+  assert.match(refused.err, /can't email a billing sign-in link for this account/);
+  assert.doesNotMatch(refused.err, /signin\/email/);
 
   fake.state.billingLinkReply = { status: 200, body: { sent: false, webBilling: null } };
   assert.match((await run(["billing"])).out, /Not available for this account/);
@@ -464,12 +495,13 @@ test("billing has the server email the sign-in link to a Link account", async ()
   assert.deepEqual(JSON.parse(oldJson.out), {
     sent: false,
     reason: null,
-    webBilling: fake.state.webBilling,
+    // Only an older server's fallback carries the page, its one way in.
+    webBilling: { command: "cleanslop billing", emailMasked: "s***@p***.io", url: fake.state.webBilling!.url },
   });
 
   fake.state.billingLinkReply = { status: 500, body: { error: "boom" } };
   assert.notEqual((await run(["billing"])).code, 0);
-  assert.equal(fake.state.billingLinkPosts, 12);
+  assert.equal(fake.state.billingLinkPosts, 13);
 });
 
 test("status and report use the last scan id", async () => {

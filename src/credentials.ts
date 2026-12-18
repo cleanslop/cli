@@ -138,6 +138,8 @@ export type PendingLogin = {
   verificationUriComplete: string;
   expiresAt: number;
   interval: number;
+  /** Set for `login --google`; absent for GitHub. */
+  provider?: "google";
 };
 
 function isPendingLogin(value: unknown): value is PendingLogin {

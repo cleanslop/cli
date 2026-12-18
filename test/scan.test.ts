@@ -6,7 +6,7 @@ import { afterEach, test } from "node:test";
 import { createDefaultDeps } from "../src/deps.js";
 import { credentialsPath, pendingSpendPath, writePendingSpend } from "../src/credentials.js";
 import { runCli } from "../src/main.js";
-import { startFakeServer } from "./fake-server.js";
+import { startFakeServer, type FakeState } from "./fake-server.js";
 import {
   TEST_TOKEN,
   assertNoToken,
@@ -79,8 +79,8 @@ const WEB_BILLING = (origin: string) => ({
 });
 const MONTHLY_PLAN = {
   value: "web_billing",
-  label: "Monthly plan",
-  description: "Subscribe on the CleanSlop website",
+  label: "Credits or plan",
+  description: "Buy credits or subscribe on the CleanSlop website",
   run: "cleanslop billing",
 };
 
@@ -384,6 +384,8 @@ test("--security starts a Security scan and says so", async () => {
 test("scan --upload --security reuses only a Security scan of the same files", async () => {
   const fake = await startFakeServer((state) => {
     state.uploads = true;
+    state.github = false;
+    state.login = null;
   });
   cleanups.push(fake.close);
   const home = tempHome();
@@ -605,10 +607,11 @@ function seedPackTree(home: string) {
   writeFileSync(join(home, "src", "app.ts"), "export const n = 1;\n");
 }
 
-test("scan --dry-run with uploads lists the pack and does not upload", async () => {
-  const fake = await startFakeServer((state) => {
-    state.uploads = true;
-  });
+async function dryRunScan(
+  seed?: (state: FakeState) => void,
+  extraArgs: string[] = []
+) {
+  const fake = await startFakeServer(seed);
   cleanups.push(fake.close);
   const home = tempHome();
   await connected(fake.origin, home);
@@ -621,18 +624,70 @@ test("scan --dry-run with uploads lists the pack and does not upload", async () 
     git: gitStub({ toplevel: repo }),
     execFile: createDefaultDeps().execFile,
   });
-  const code = await runCli(["scan", "--dry-run"], deps);
+  const code = await runCli(["scan", "--dry-run", ...extraArgs], deps);
+  return { code, cap, fake };
+}
+
+test("scan --dry-run with uploads lists the pack and does not upload", async () => {
+  const { code, cap, fake } = await dryRunScan((state) => {
+    state.uploads = true;
+    state.github = false;
+    state.login = null;
+  });
   assert.equal(code, 0, cap.err());
-  assert.match(cap.err(), /Would upload:/);
+  assert.match(cap.err(), /Local upload preview:/);
+  assert.match(cap.err(), /Nothing was uploaded or started/);
   assert.match(cap.err(), /src\/app.ts|1 files/);
   assert.equal(fake.state.uploaded.length, 0);
   assert.equal(fake.state.created.length, 0);
   assertNoToken(cap.out() + cap.err());
 });
 
+test("scan --dry-run on a GitHub account lists the pack and does not start a scan", async () => {
+  const { code, cap, fake } = await dryRunScan();
+  assert.equal(code, 0, cap.err());
+  assert.match(cap.err(), /Local upload preview:/);
+  assert.match(cap.err(), /Nothing was uploaded or started/);
+  assert.match(cap.err(), /Local file uploads aren't enabled for this agent/);
+  assert.equal(fake.state.created.length, 0);
+  assert.equal(fake.state.uploaded.length, 0);
+  assertNoToken(cap.out() + cap.err());
+});
+
+test("scan --dry-run --security still refuses when Security scans are off", async () => {
+  const { code, cap, fake } = await dryRunScan(
+    (state) => {
+      state.securityScans = false;
+    },
+    ["--security"]
+  );
+  assert.equal(code, 12, cap.err());
+  assert.match(cap.err(), /Security scans aren't available/);
+  assert.doesNotMatch(cap.err(), /Local upload preview:/);
+  assert.equal(fake.state.created.length, 0);
+  assert.equal(fake.state.uploaded.length, 0);
+});
+
+test("scan --dry-run on a bridged Link+GitHub account does not POST a GitHub scan", async () => {
+  const { code, cap, fake } = await dryRunScan((state) => {
+    state.uploads = true;
+    state.github = true;
+  });
+  assert.equal(code, 0, cap.err());
+  assert.match(cap.err(), /Local upload preview:/);
+  assert.match(cap.err(), /Nothing was uploaded or started/);
+  assert.doesNotMatch(cap.err(), /Local file uploads aren't enabled for this agent/);
+  assert.equal(fake.state.created.length, 0);
+  assert.equal(fake.state.uploaded.length, 0);
+  assert.doesNotMatch(cap.err(), /Uploading:/);
+  assertNoToken(cap.out() + cap.err());
+});
+
 test("scan uploads when /me.uploads is true and skips dirty push checks", async () => {
   const fake = await startFakeServer((state) => {
     state.uploads = true;
+    state.github = false;
+    state.login = null;
   });
   cleanups.push(fake.close);
   const home = tempHome();
@@ -771,6 +826,8 @@ test("scan --upload without upload access exits 12 and uploads nothing", async (
 test("scan upload sends the tar hash and skipped files, then uploads when nothing matches", async () => {
   const fake = await startFakeServer((state) => {
     state.uploads = true;
+    state.github = false;
+    state.login = null;
   });
   cleanups.push(fake.close);
   const home = tempHome();
@@ -810,6 +867,8 @@ test("scan upload sends the tar hash and skipped files, then uploads when nothin
 test("scan upload reuses a scan of the same files without uploading", async () => {
   const fake = await startFakeServer((state) => {
     state.uploads = true;
+    state.github = false;
+    state.login = null;
     state.reuseReply = {
       status: 200,
       body: {
@@ -849,6 +908,8 @@ test("scan upload reuses a scan of the same files without uploading", async () =
 test("scan upload uploads when the server has no reuse pre-check, and --force skips it", async () => {
   const fake = await startFakeServer((state) => {
     state.uploads = true;
+    state.github = false;
+    state.login = null;
     state.reuseReply = { status: 404, body: "Not Found" };
   });
   cleanups.push(fake.close);
@@ -1112,6 +1173,8 @@ test("scan --pack p15 picks that stripe_spt offer; --amount stays a hidden overr
 test("scan upload auto-buys from a stripe_spt 402", async () => {
   const fake = await startFakeServer((state) => {
     state.uploads = true;
+    state.github = false;
+    state.login = null;
     state.scanError = {
       status: 402,
       body: sptOutOfScansBody(state.origin),
@@ -1292,7 +1355,7 @@ test("a Link-only agent's out-of-scans also offers a monthly plan on the web", a
     assert.equal(await runCli(argv, deps), 11, cap.err());
     return cap.err();
   };
-  const hint = /For a monthly plan instead, run `cleanslop billing` and relay what it prints\./;
+  const hint = /To buy credits or a plan on the website instead, run `cleanslop billing` and relay what it prints\./;
 
   // Link already lets CleanSlop request payments: keep the pack question
   // (three packs plus "Not now" leave no room); the prompt still names the plan.
@@ -1372,4 +1435,75 @@ test("out-of-scans without Link packs asks monthly plan or not now for a Link-on
     questionFrom(promo.cap.err())?.options.map((o) => o.value),
     ["promo", "web_billing", "none"]
   );
+});
+
+test("scan without GitHub and without uploads exits 12", async () => {
+  const fake = await startFakeServer((state) => {
+    state.github = false;
+    state.login = null;
+    state.uploads = false;
+  });
+  cleanups.push(fake.close);
+  const home = tempHome();
+  await connected(fake.origin, home);
+  const { deps, cap } = makeDeps({ origin: fake.origin, home, git: gitStub() });
+  assert.equal(await runCli(["scan"], deps), 12, cap.err());
+  assert.match(cap.err(), /no GitHub account connected/);
+  assert.match(cap.err(), /local file uploads are not available/);
+  assert.match(cap.err(), /uses a separate CleanSlop account/);
+  assert.doesNotMatch(cap.err(), /scan --upload/);
+  assert.equal(fake.state.created.length, 0);
+});
+
+test("a Link sign-in with GitHub still scans a pushed repo when uploads are on", async () => {
+  const fake = await startFakeServer((state) => {
+    state.uploads = true;
+    state.github = true;
+  });
+  cleanups.push(fake.close);
+  const home = tempHome();
+  await connected(fake.origin, home);
+  const before = fake.state.created.length;
+  const run = makeDeps({ origin: fake.origin, home, git: gitStub() });
+  assert.equal(await runCli(["scan"], run.deps), 0, run.cap.err());
+  assert.equal(fake.state.created.length, before + 1);
+  assert.equal(fake.state.uploaded.length, 0);
+  assert.doesNotMatch(run.cap.err(), /Uploading:/);
+});
+
+test("scan --upload on a GitHub account with uploads on sends the local files", async () => {
+  const fake = await startFakeServer((state) => {
+    state.uploads = true;
+    state.github = true;
+  });
+  cleanups.push(fake.close);
+  const home = tempHome();
+  await connected(fake.origin, home);
+  const repo = join(home, "repo");
+  seedPackTree(repo);
+  const { deps, cap } = makeDeps({
+    origin: fake.origin,
+    home,
+    cwd: repo,
+    git: gitStub({ toplevel: repo }),
+    execFile: createDefaultDeps().execFile,
+  });
+  assert.equal(await runCli(["scan", "--upload"], deps), 0, cap.err());
+  assert.equal(fake.state.uploaded.length, 1);
+});
+
+test("a Link sign-in with uploads off still scans a pushed GitHub repo (a GitHub account that added Link)", async () => {
+  const fake = await startFakeServer();
+  cleanups.push(fake.close);
+  const home = tempHome();
+  await connected(fake.origin, home);
+  // `link-identity` bridged Link to a GitHub account: a Link login gets a Link
+  // grant on that account, which still owns its GitHub repos.
+  fake.state.uploads = false;
+  fake.state.signInWith = "link";
+  const before = fake.state.created.length;
+  const run = makeDeps({ origin: fake.origin, home, git: gitStub() });
+  assert.equal(await runCli(["scan"], run.deps), 0);
+  assert.equal(fake.state.created.length, before + 1);
+  assert.doesNotMatch(run.cap.err(), /Uploads are turned off/);
 });

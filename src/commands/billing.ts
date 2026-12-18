@@ -1,9 +1,18 @@
 import { requireToken, resolveOrigin } from "../credentials.js";
 import type { CliDeps } from "../deps.js";
-import { actionError, EXIT_OK, type ActionQuestion } from "../exit.js";
+import {
+  actionError,
+  CliError,
+  EXIT_OK,
+  EXIT_POLICY,
+  EXIT_RUNNING,
+  EXIT_UNEXPECTED,
+  type ActionQuestion,
+} from "../exit.js";
 import { httpRequest, requireOk } from "../http.js";
 import { stripeSptOffersFromErrorBody } from "./credits.js";
 import { writeJson } from "../output.js";
+import { BILLING_COMMAND } from "../top-up.js";
 import type { MeResponse, ParsedArgs } from "../types.js";
 
 type WebBilling = { url: string; emailMasked: string };
@@ -19,6 +28,15 @@ function webBillingFrom(
   raw: { url?: string; emailMasked?: string } | null | undefined
 ): WebBilling | null {
   return raw?.url && raw.emailMasked ? { url: raw.url, emailMasked: raw.emailMasked } : null;
+}
+
+/**
+ * What `--json` says about web billing: run `cleanslop billing`, never a page
+ * to type the address on, since that can reach another account on the same
+ * address. Only an older server's typed-address fallback adds its `url`.
+ */
+function webBillingJson({ emailMasked }: WebBilling): { command: string; emailMasked: string } {
+  return { command: BILLING_COMMAND, emailMasked };
 }
 
 function typedAddressPrompt({ url, emailMasked }: WebBilling): string {
@@ -50,30 +68,44 @@ export async function runBilling(
   const webBilling = webBillingFrom(body.webBilling);
   if (!webBilling) return notAvailable(deps, args);
   const sent = body.sent === true;
+  // Typing the address would not help: it can sign in to a different account.
+  if (!sent && body.reason === "ineligible") {
+    if (args.json) writeJson(deps, { sent, reason: body.reason, webBilling: webBillingJson(webBilling) });
+    throw new CliError(
+      "CleanSlop can't email a billing sign-in link for this account. Nothing was changed. Need help? Send a message with `cleanslop feedback`.",
+      EXIT_POLICY
+    );
+  }
   if (args.json) {
     writeJson(deps, {
       sent,
       ...(sent ? { expiresAt: body.expiresAt ?? null } : { reason: body.reason ?? null }),
-      webBilling,
+      webBilling: webBillingJson(webBilling),
     });
   }
-  const { url, emailMasked } = webBilling;
-  const humanPrompt = sent
-    ? `We emailed a sign-in link to ${emailMasked}. Open it to subscribe, buy credits or cancel your plan. It works once and expires in 15 minutes. No email? Go to ${url} and enter ${emailMasked}.`
-    : body.reason === "rate_limited"
-      ? `Sign-in links already went to ${emailMasked} in the last 15 minutes. Open the newest one to subscribe, buy credits or cancel your plan.`
-      : typedAddressPrompt(webBilling);
+  const { emailMasked } = webBilling;
+  // Never point to the typed-address page here: another account can use the
+  // same address, and typing it signs in to that one.
+  if (!sent) {
+    const limited = body.reason === "rate_limited";
+    throw new CliError(
+      limited
+        ? "CleanSlop can't email another billing sign-in link right now. Nothing was changed. Run `cleanslop billing` again in 15 minutes."
+        : "CleanSlop can't send email right now. Nothing was changed. Run `cleanslop billing` again later.",
+      limited ? EXIT_RUNNING : EXIT_UNEXPECTED
+    );
+  }
   const question = await doneOnWebQuestion(
     deps,
     origin,
     creds.token,
-    sent
-      ? `Open the sign-in link we emailed to ${emailMasked} and finish on the CleanSlop website. Done?`
-      : body.reason === "rate_limited"
-        ? `Open the newest sign-in link sent to ${emailMasked} and finish on the CleanSlop website. Done?`
-        : typedAddressQuestion(webBilling)
+    `Open the sign-in link we emailed to ${emailMasked} and finish on the CleanSlop website. Done?`
   );
-  throw actionError("", { kind: "ask_human", humanPrompt, url, question });
+  throw actionError("", {
+    kind: "ask_human",
+    humanPrompt: `We emailed a sign-in link to ${emailMasked}. Open it to subscribe, buy credits or cancel your plan. It works once and expires in 15 minutes. No email after a few minutes? Check spam, then run \`cleanslop billing\` again.`,
+    question,
+  });
 }
 
 function typedAddressQuestion({ url, emailMasked }: WebBilling): string {
@@ -133,7 +165,9 @@ async function typedAddress(
   requireOk(result);
   const webBilling = webBillingFrom((result.json as MeResponse | null)?.webBilling);
   if (!webBilling) return notAvailable(deps, args);
-  if (args.json) writeJson(deps, { sent: false, reason: null, webBilling });
+  if (args.json) {
+    writeJson(deps, { sent: false, reason: null, webBilling: { ...webBillingJson(webBilling), url: webBilling.url } });
+  }
   throw actionError("", {
     kind: "ask_human",
     humanPrompt: typedAddressPrompt(webBilling),

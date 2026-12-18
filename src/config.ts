@@ -1,5 +1,5 @@
 export const PACKAGE_NAME = "@cleanslop/cli";
-export const PACKAGE_VERSION = "0.2.0";
+export const PACKAGE_VERSION = "0.2.3";
 export const CLIENT_ID = "cleanslop-cli";
 export const DEFAULT_ORIGIN = "https://cleanslop.com";
 export const DEFAULT_WAIT_MS = 8 * 60 * 1000;
@@ -18,6 +18,8 @@ export const SKILL_MARKER_BEGIN = "<!-- cleanslop:begin v1 -->";
 export const SKILL_MARKER_END = "<!-- cleanslop:end -->";
 export const TOKEN_RE = /cslop_(?:agt|mat|mrt)_[A-Za-z0-9]+/g;
 export const LINK_CLI_TIMEOUT_MS = 15_000;
+/** `link-cli --version` only picks which sign-in is Recommended: never hold the question up. */
+export const LINK_CLI_PROBE_TIMEOUT_MS = 2_000;
 /**
  * Used when `link-cli` is not on PATH or is older than `LINK_CLI_MIN_VERSION`.
  * Pinned: the CLI parses its JSON.
